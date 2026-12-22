@@ -10,13 +10,7 @@ knowledge answers).
 
 ## ▶ Live demo
 
-Once GitHub Pages is enabled for this repo, the app runs at:
-
 **https://sbanerjee27.github.io/rag-visualiser/**
-
-> Enabling Pages (one-time, repo owner): **Settings → Pages → Build and deployment →
-> Source: “Deploy from a branch” → Branch: `main`, folder: `/ (root)` → Save.**
-> The site appears at the URL above within a minute or two.
 
 No build step, no server, no API key. The embedding model runs entirely in your
 browser; the first visit downloads it (~23 MB) and caches it afterwards.
