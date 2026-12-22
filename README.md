@@ -95,6 +95,72 @@ Key ideas the visualisation makes concrete:
   (hashing trick) keeps the demo working, clearly labelled “fallback mode” in the
   UI so the numbers are never misrepresented as real model output.
 
+## About the model: MiniLM, 384 dimensions, and ONNX
+
+Questions that came up while building this, answered plainly:
+
+**Who made MiniLM?** Not me. **MiniLM** comes from Microsoft Research (2020):
+a large language model *distilled* into a small student model that mimics the
+teacher. **all-MiniLM-L6-v2** is the sentence-embedding version fine-tuned by
+the Sentence Transformers team on over a billion sentence pairs, so similar
+meanings land near each other. **Xenova** converted it to ONNX so it can run
+in a web page via Transformers.js — no server, no API key. My part was the
+pipeline around it: chunking, cosine ranking, the PCA map, context assembly.
+
+**Why 384 numbers? Is that consistent across models?** No — embedding
+dimension is a design choice each model makes:
+
+| Model | Dimensions |
+|---|---|
+| MiniLM, BGE-small, E5-small | 384 |
+| BGE-base, Nomic | 768 |
+| Cohere Embed | 1,024 |
+| OpenAI text-embedding-3-small | 1,536 |
+| OpenAI text-embedding-3-large | 3,072 |
+
+More dimensions = more axes to position meaning on, finer distinctions, but
+more storage, slower search and higher cost, with diminishing returns. Two
+rules matter in practice:
+
+1. **Use the same model for documents and questions.** A 384-number vector
+   and a 1,536-number vector live in different spaces; comparing them is
+   meaningless.
+2. **Switching embedding models means re-embedding everything** in the vector
+   database — a real migration cost. (Some newer models use *Matryoshka*
+   embeddings, trained so the vector can be truncated, e.g. 1,536 → 512, with
+   only a small accuracy loss.)
+
+**What is ONNX?** **Open Neural Network Exchange** (Microsoft + Facebook,
+2017) — a portable file format for AI models, like PDF for models. Every
+framework (PyTorch, TensorFlow, JAX) saves models in its own format; an ONNX
+file describes the model neutrally — the computation graph plus the learned
+weights — so any ONNX Runtime can execute it: server, phone, or browser
+(via WebAssembly/WebGPU, as here).
+
+Important distinction: **ONNX is the format of the model, not of the article.**
+The article stays plain text. The browser downloads the model as an ONNX file
+(~23 MB quantised), loads it, tokenises your article text into numbers, runs
+them through the model, and out comes the 384-number fingerprint. ONNX is the
+machine shipped in a crate any factory can assemble; the article is the raw
+material; the embedding is what comes out.
+
+**Can any model be converted to ONNX? Is there a size limit?** The format
+has no hard size limit (very large models spill weights into external data
+files). PyTorch (`torch.onnx.export`) and Hugging Face Optimum convert most
+models — that is how the Xenova build used here was made. Catches: custom
+operations ONNX doesn't define can block conversion, and dynamic shapes
+(e.g. variable sequence length) must be declared. The real limit is
+*running* it: a quantised 23 MB embedding model is happy on a phone, while a
+7-billion-parameter LLM (4–14 GB) is convertible but impractical in a browser
+tab. Convert almost anything; run it where the hardware can carry it.
+Embedding models are tiny, which is why in-browser RAG works — the big
+generative model is the part you call over an API, the same split as real
+enterprise AI architecture.
+
+**Quantisation:** the `q8` in this demo stores weights as 8-bit integers
+instead of 32-bit floats — roughly 4× smaller, slightly less precise, much
+faster to download and run.
+
 ## Roadmap
 
 - [ ] Real vector database (e.g. pgvector / Qdrant) instead of in-memory storage
@@ -117,3 +183,8 @@ Key ideas the visualisation makes concrete:
 - “Grounding quality is capped by retrieval quality and knowledge governance —
   stale or duplicate source articles get retrieved together and produce confident,
   blended wrong answers.”
+- “Embedding dimension is a model design choice — 384 for small models,
+  thousands for large ones. What matters is using one model consistently,
+  because changing it means re-embedding your whole knowledge base.”
+- “ONNX is the open, framework-neutral format for deploying models — train
+  anywhere, run anywhere, including fully in the browser.”
