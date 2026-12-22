@@ -155,6 +155,131 @@ enterprise AI architecture.
 instead of 32-bit floats — roughly 4× smaller, slightly less precise, much
 faster to download and run.
 
+## Production RAG at scale: a million articles, changing every hour
+
+The demo embeds two articles in your browser. What changes when it is a
+**million articles in production, with edits landing every hour**? The whole
+design revolves around one principle: **never re-embed the world, only the
+delta.**
+
+Picture a giant library of a million books. Every hour some books are edited,
+new ones arrive, some are removed — and people keep asking questions that
+must be answered from the right pages. If 100 books changed this hour, you
+re-read those 100, not the million. Every method below is that idea, applied
+at a different layer.
+
+**1. Change capture, not full scans.** Every article create/update/delete
+emits an event into a queue (Kafka-style). Workers consume events and process
+only what changed. If 1,000 articles change in an hour, you embed 1,000
+articles' worth of chunks — not a million. Deletes become **tombstones** that
+remove vectors immediately, because a deleted policy still being retrieved
+is worse than a missing one.
+
+**2. Hash before you embed.** Each chunk gets a content hash — a fingerprint
+of its *exact text*. Before calling the embedding model, check: have I
+embedded this exact text before? Articles get edited in one paragraph while
+the other nine chunks are unchanged; hash hits mean you reuse those vectors
+for free. This one trick cuts embedding cost massively in real systems.
+
+**3. Idempotent, versioned upserts.** Every chunk has a stable ID (article ID
++ chunk position) and a version/timestamp — like a name tag reading "Book
+4521, page 3, version 7." Workers can retry safely; an older event arriving
+late cannot overwrite a newer version. When an article's new version lands,
+its old chunks are replaced atomically, so readers never see half-old,
+half-new.
+
+**4. Metadata does the heavy lifting.** Each vector carries metadata:
+article ID, version, updated-at, category, language, and crucially
+**permissions/ACLs**. At query time you filter by metadata *during* search,
+not after — otherwise you retrieve chunks the user cannot see and either
+leak them or return empty answers. The vector database is only as
+trustworthy as its metadata governance.
+
+**5. An index built for updates.** Use an approximate-nearest-neighbour (ANN)
+index that supports incremental inserts and deletes (HNSW, as in
+pgvector/Qdrant/Weaviate) rather than one needing full rebuilds. Shard by
+something natural (tenant, region, category) and replicate for read traffic,
+so retrieval stays in milliseconds even at millions of chunks.
+
+**6. Hybrid retrieval + re-ranking.** Vector search finds meaning-neighbours;
+keyword search (BM25) catches exact terms like error codes and product
+names. Fuse both result sets, then run a cross-encoder re-ranker over the
+top ~50 to pick the final top-k. Meaning alone misses exact terms; words
+alone miss paraphrases — this is the standard production recipe.
+
+**7. Freshness as a measured SLO.** Track "event time → searchable time" as
+a metric with an alert. If the queue backs up, answers silently go stale —
+the 10-days vs 12-days sick-leave conflict, at scale. Deduplicate
+near-identical articles at ingestion and flag conflicting versions for their
+owners, because no index design fixes poisoned source data.
+
+**8. Plan the model-change migration.** One day you upgrade the embedding
+model, and every existing vector becomes incomparable with new ones. The
+safe pattern is blue-green for vectors: build a **second index** in the
+background with the new model, dual-write new changes to both, validate
+retrieval quality on a test set, then flip traffic over in one move.
+
+**9. Evaluate continuously.** Keep a golden set of real questions with
+known-correct articles. Every index, model or chunking change is scored
+against it before shipping. Without this, "optimised" is just opinion.
+
+> Interview line: "At scale, RAG is an incremental indexing problem —
+> event-driven updates, content-hash caching, versioned upserts,
+> metadata-filtered hybrid search, and freshness measured as an SLO. The
+> embedding model is the easy part; keeping a million articles' vectors
+> correct, current and permissioned is the system."
+
+## Query during an update: old answer or new answer?
+
+Someone queries data on "page 100" *while an update to that page is being
+written*. Which version answers — the old one or the new one?
+
+Honest answer first: in most RAG systems, the user gets the **old one**,
+briefly. That is *eventual consistency*: the update lands in the queue, gets
+embedded, gets indexed, and only then becomes searchable. For a few seconds
+or minutes, search still sees yesterday's page. For most knowledge articles
+that is acceptable; for a policy that just changed, it might not be.
+
+If you must guarantee the **new one** reaches the user, these are the levers,
+simplest first:
+
+**1. Atomic swap — never half-written.** Do not edit page 100 in place.
+Write the new version fully beside the old, then flip a pointer: "current
+version = 8." A query sees either all of version 7 or all of version 8,
+never a torn mix. This does not make updates instant, but it makes them
+*correct*.
+
+**2. Read-your-writes check.** When someone updates an article and
+immediately queries, check: "is there a newer version of this article still
+being indexed?" If yes, either wait a moment for indexing to finish, or
+fetch that article's fresh text directly and inject it into the context. The
+user who made the change always sees their own change.
+
+**3. Synchronous path for critical content.** Normal updates go through the
+fast asynchronous queue. But mark certain articles *critical* (legal policy,
+pricing, safety): those updates embed and index **before** the save is
+confirmed. Slower save, instant visibility — you pay the cost only where
+correctness matters.
+
+**4. Version check at answer time.** Retrieval returns chunks with version
+numbers. Before answering, compare them against the source of truth: if the
+article is now at version 8 but retrieval returned version 7 chunks, re-fetch
+or drop them. This safety net catches staleness even when the index lags.
+
+**5. Kill the caches.** Often the "old answer" is not the index at all — it
+is a cached answer or cached retrieval result. Updating an article must
+invalidate cached answers that used it, or cache lifetimes must stay very
+short.
+
+The design choice in one line: **decide your freshness promise.**
+"Searchable within 60 seconds" is cheap and fine for most articles.
+"Instantly correct" costs synchronous indexing and version checks — reserve
+it for content where a stale answer does real damage.
+
+> Interview line: "Default to eventual consistency with atomic version
+> swaps; add read-your-writes and a synchronous path for critical content;
+> verify chunk versions against source at answer time."
+
 ## Roadmap
 
 - [ ] Real vector database (e.g. pgvector / Qdrant) instead of in-memory storage
