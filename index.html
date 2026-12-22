@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAG Visualiser — see embeddings &amp; retrieval happen</title>
+  <meta name="description" content="An interactive, in-browser visualisation of Retrieval-Augmented Generation: chunking, real MiniLM embeddings, cosine similarity, top-k retrieval and context assembly." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="hero">
+    <h1>🔍 RAG Visualiser</h1>
+    <p class="tagline">See embeddings &amp; retrieval happen — chunk by chunk, number by number.</p>
+    <p class="hero-note">
+      Two knowledge articles. One question. Watch the fingerprints get generated,
+      watch your question become numbers too, and watch the system fetch the chunks
+      whose meaning sits closest to it. Everything runs in your browser — no server, no API key.
+    </p>
+    <div class="hero-actions">
+      <button id="walkthrough-btn" class="btn btn-primary" type="button">▶ Play walkthrough</button>
+      <span id="engine-badge" class="badge badge-idle">Embedding engine: not loaded yet</span>
+    </div>
+    <div id="model-progress" class="model-progress" hidden>
+      <div class="model-progress-label" id="model-progress-label">Loading embedding model…</div>
+      <div class="progress-track"><div class="progress-fill" id="model-progress-fill"></div></div>
+    </div>
+    <div id="fallback-banner" class="fallback-banner" hidden>
+      ⚠️ <strong>Fallback mode:</strong> the real MiniLM model could not be loaded (CDN or network issue),
+      so a simple local toy embedding is being used instead. The pipeline steps are identical,
+      but the numbers are <em>not</em> real model embeddings.
+    </div>
+  </header>
+
+  <!-- Pipeline stepper: highlights where you are in the RAG flow -->
+  <nav class="stepper" aria-label="RAG pipeline steps">
+    <ol id="stepper-list">
+      <li data-step="1"><span class="step-num">1</span> Chunk</li>
+      <li data-step="2"><span class="step-num">2</span> Embed</li>
+      <li data-step="3"><span class="step-num">3</span> Store</li>
+      <li data-step="4"><span class="step-num">4</span> Embed question</li>
+      <li data-step="5"><span class="step-num">5</span> Nearest neighbours</li>
+      <li data-step="6"><span class="step-num">6</span> Build context</li>
+      <li data-step="7"><span class="step-num">7</span> Answer</li>
+    </ol>
+  </nav>
+
+  <main>
+    <!-- STEP 1–3: knowledge articles, chunking, embedding, storing -->
+    <section class="card" id="section-articles">
+      <h2><span class="step-chip">Steps 1–3</span> Knowledge articles → chunks → fingerprints</h2>
+      <p class="explainer">
+        This is the setup phase. Articles are chopped into <strong>chunks</strong>, each chunk is turned into an
+        <strong>embedding</strong> (a list of numbers — its meaning fingerprint), and the fingerprints are
+        <strong>stored</strong> ready for search. Edit the articles, add your own, then generate the fingerprints.
+      </p>
+
+      <div id="articles-list"></div>
+      <button id="add-article-btn" class="btn btn-ghost" type="button">＋ Add article</button>
+
+      <div class="controls-row">
+        <label class="control">
+          Chunk size
+          <select id="chunk-size">
+            <option value="1">1 sentence per chunk</option>
+            <option value="2" selected>2 sentences per chunk</option>
+            <option value="3">3 sentences per chunk</option>
+          </select>
+        </label>
+        <button id="embed-btn" class="btn btn-primary" type="button">Generate fingerprints</button>
+      </div>
+      <p id="stale-note" class="stale-note" hidden>✏️ Articles changed — generate fingerprints again to refresh the chunks below.</p>
+
+      <h3>Chunks &amp; their fingerprints</h3>
+      <p class="explainer small">
+        Each bar is one dimension of the fingerprint (first 24 of <span class="dims-count">384</span> shown).
+        Tap or hover a bar to see its exact value. Expand a chunk to see and copy the full vector.
+      </p>
+      <div id="chunks-list" class="chunks-list">
+        <p class="empty-note">No fingerprints yet — hit <strong>Generate fingerprints</strong> above.
+        The first run downloads the MiniLM model (~23&nbsp;MB, cached afterwards).</p>
+      </div>
+    </section>
+
+    <!-- Similarity matrix + meaning map -->
+    <section class="card" id="section-map">
+      <h2>🗺️ The meaning map</h2>
+      <p class="explainer">
+        Chunks with similar meaning sit close together. This 2D map is a PCA projection of the
+        384-dimension fingerprints — a flat shadow of a very high-dimensional space, so treat
+        distances as approximate. Your question appears here too once you ask it.
+      </p>
+      <div id="meaning-map" class="meaning-map">
+        <p class="empty-note">Generate fingerprints to see the map.</p>
+      </div>
+
+      <h3>Chunk-vs-chunk similarity</h3>
+      <p class="explainer small">
+        Cosine similarity between every pair of chunks: 100% would mean identical meaning direction,
+        0% means unrelated. Notice the two sick-leave articles — <strong>similar, not identical</strong>.
+        They share a topic, but “12 days per year” and “not two days together” are different meanings,
+        so their fingerprints differ.
+      </p>
+      <div id="similarity-matrix" class="similarity-matrix">
+        <p class="empty-note">Generate fingerprints to see similarities.</p>
+      </div>
+      <p id="similarity-insight" class="insight" hidden></p>
+    </section>
+
+    <!-- STEP 4–5: ask, embed question, nearest neighbours -->
+    <section class="card" id="section-ask">
+      <h2><span class="step-chip">Steps 4–5</span> Ask a question</h2>
+      <p class="explainer">
+        Your question goes through the <em>same</em> embedding model, becoming a fingerprint in the same
+        meaning space. Then the system measures <strong>cosine similarity</strong> against every stored chunk
+        and fetches the nearest ones — the <strong>top-k</strong>.
+      </p>
+      <div class="example-prompts">
+        <button class="btn btn-chip example-prompt" type="button">How many sick days can I take?</button>
+        <button class="btn btn-chip example-prompt" type="button">Can I take Monday and Tuesday off sick?</button>
+        <button class="btn btn-chip example-prompt" type="button">How do I reset my password?</button>
+      </div>
+      <form id="ask-form" class="ask-form">
+        <input id="question-input" type="text" placeholder="Ask something about the articles…" autocomplete="off" />
+        <button id="ask-btn" class="btn btn-primary" type="submit">Ask</button>
+      </form>
+      <div class="controls-row">
+        <label class="control">
+          Top-k (chunks to retrieve): <strong id="topk-value">2</strong>
+          <input id="topk-slider" type="range" min="1" max="5" step="1" value="2" />
+        </label>
+      </div>
+
+      <div id="query-result" hidden>
+        <h3>Your question’s fingerprint</h3>
+        <div id="query-fingerprint"></div>
+        <h3>Similarity to every chunk (ranked)</h3>
+        <div id="ranking-list"></div>
+      </div>
+    </section>
+
+    <!-- STEP 6–7: context assembly + simulated answer -->
+    <section class="card" id="section-answer">
+      <h2><span class="step-chip">Steps 6–7</span> Context assembly &amp; answer</h2>
+      <p class="explainer">
+        The retrieved chunks are pasted into a prompt as <strong>context</strong>, and the language model
+        writes its answer <em>from that material</em> — that’s the “grounding” in grounded generation.
+        Embeddings did the finding; the model does the reading.
+      </p>
+      <div id="context-panel" hidden>
+        <h3>Exact context that would be sent to the LLM</h3>
+        <pre id="context-text" class="context-text"></pre>
+        <h3>Answer</h3>
+        <div id="answer-box" class="answer-box"></div>
+        <p class="simulated-note">
+          🤖 Simulated answer, composed extractively from the retrieved chunks.
+          In production, an LLM writes this answer from the context above — no LLM is called in this demo.
+        </p>
+      </div>
+      <p id="answer-empty" class="empty-note">Ask a question above and the assembled context + answer will appear here.</p>
+    </section>
+
+    <!-- Learn section -->
+    <section class="card" id="section-learn">
+      <h2>🎓 Learn: what just happened?</h2>
+      <div class="learn-grid">
+        <article>
+          <h3>Embeddings = meaning fingerprints</h3>
+          <p>An embedding model turns text into a list of numbers (384 for MiniLM) positioned so that
+          similar meanings land close together — even with no shared words. “Laptop won’t connect to
+          office Wi-Fi” sits near “wireless network drops after login”, far from “password reset steps”.</p>
+        </article>
+        <article>
+          <h3>Similar ≠ identical</h3>
+          <p>Both sick-leave articles share a topic, so their fingerprints are neighbours — but
+          “12 days per year” (a quantity) and “not two days together” (a restriction) are different
+          meanings, so the numbers differ. Same street, different houses. Check the similarity matrix above.</p>
+        </article>
+        <article>
+          <h3>Retrieval fetches a handful, not one</h3>
+          <p>Top-k retrieval brings back the nearest few chunks together. That’s why one answer can combine
+          “12 days per year” <em>and</em> “not two days together” — embeddings get the right chunks into the
+          room, then the model reads the actual text and sorts out the details.</p>
+        </article>
+        <article>
+          <h3>Cosine similarity</h3>
+          <p>Similarity is measured by the angle between two fingerprints, not their length: 1.0 = same
+          direction (same meaning), 0 = unrelated, negative = opposite. Because vectors are normalised,
+          cosine similarity is just their dot product.</p>
+        </article>
+        <article>
+          <h3>Grounding &amp; governance</h3>
+          <p>The model answers from retrieved context, so answer quality is capped by retrieval quality —
+          and by knowledge quality. If an old article said “10 days” and a new one says “12 days”, both get
+          fetched and the model may blend them confidently. Stale or duplicate articles poison RAG answers:
+          clean, governed source data (your CMDB/CSDM discipline) is what makes grounding trustworthy.</p>
+        </article>
+        <article>
+          <h3>When nothing matches</h3>
+          <p>Try “How do I reset my password?” — no chunk is a strong match. A well-built system detects
+          low similarity and says “I don’t know” instead of inventing an answer. Watch the scores: retrieval
+          always returns <em>something</em>; judging whether it’s good enough is a design decision.</p>
+        </article>
+      </div>
+
+      <h3>Interview-ready lines</h3>
+      <ul class="interview-lines">
+        <li>“Embeddings convert text into vectors where semantic similarity becomes geometric closeness,
+          so retrieval becomes a nearest-neighbour search over meaning rather than exact keywords.”</li>
+        <li>“Cosine similarity compares the direction of two embedding vectors; with normalised vectors
+          it reduces to a dot product, which is why vector databases can search millions of chunks fast.”</li>
+        <li>“Top-k retrieval deliberately over-fetches: embeddings do rough, topic-level finding, and the
+          LLM does precise, sentence-level reading over the retrieved context.”</li>
+        <li>“Grounding quality is capped by retrieval quality and knowledge governance — stale or duplicate
+          source articles get retrieved together and produce confident, blended wrong answers.”</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <p>Built as a learning project. Real embeddings via
+      <a href="https://huggingface.co/docs/transformers.js" target="_blank" rel="noopener">Transformers.js</a>
+      running <code>Xenova/all-MiniLM-L6-v2</code> entirely in your browser.</p>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
